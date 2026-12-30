@@ -133,22 +133,43 @@ def chart(b:Birth,req:Request):
 @app.post("/api/ask")
 def ask(a:Ask,req:Request):
     limit(req)
-    base=os.getenv("OLLAMA_URL","http://localhost:11434")
+    base=os.getenv("OLLAMA_URL","http://localhost:11434").rstrip("/")
+    token=os.getenv("OLLAMA_PROXY_TOKEN","")
+    headers={"Authorization":f"Bearer {token}"} if token else {}
     model=os.getenv("OLLAMA_MODEL")
+
     try:
         if not model:
-            names=[x["name"] for x in httpx.get(base+"/api/tags",timeout=10).json()["models"] if "embed" not in x["name"]]
-            if not names: raise HTTPException(503,"Ollama has no chat model. Run: ollama pull llama3.2")
+            names=[
+                x["name"]
+                for x in httpx.get(
+                    base+"/api/tags",
+                    headers=headers,
+                    timeout=10
+                ).json()["models"]
+                if "embed" not in x["name"]
+            ]
+            if not names:
+                raise HTTPException(
+                    503,
+                    "Ollama has no chat model. Run: ollama pull llama3.2"
+                )
             model=names[0]
+
         data={"user":build(a.birth)}
-        if a.partner: data["partner"]=build(a.partner)
-        u=data["user"]; months=[]
-        if "dasha" in u: u["dasha"].pop("mahadashas")
-        today = datetime.now(timezone.utc)
+        if a.partner:
+            data["partner"]=build(a.partner)
 
-        for i in range(1, 13):
-            y, mo = divmod(today.month - 1 + i, 12)
+        u=data["user"]
+        months=[]
 
+        if "dasha" in u:
+            u["dasha"].pop("mahadashas")
+
+        today=datetime.now(timezone.utc)
+
+        for i in range(1,13):
+            y,mo=divmod(today.month-1+i,12)
             months.append(
                 month_snapshot(
                     a.birth.date,
@@ -156,29 +177,42 @@ def ask(a:Ask,req:Request):
                     u["lat"],
                     u["lon"],
                     u["assumptions"]["timezone"],
-                    today.year + y,
-                    mo + 1
+                    today.year+y,
+                    mo+1
                 )
             )
-        system=f"{SYSTEM}\nAnswer the person's actual question first. Reply in {a.language}.\nCHART:{json.dumps(data,separators=(',',':'))}\nNEXT_12_MONTHS:{json.dumps(months,separators=(',',':'))}"
-        r = httpx.post(
-            base + "/api/chat",
+
+        system=(
+            f"{SYSTEM}\n"
+            f"Answer the person's actual question first. Reply in {a.language}.\n"
+            f"CHART:{json.dumps(data,separators=(',',':'))}\n"
+            f"NEXT_12_MONTHS:{json.dumps(months,separators=(',',':'))}"
+        )
+
+        r=httpx.post(
+            base+"/api/chat",
+            headers=headers,
             timeout=600,
             json={
-                "model": model,
-                "stream": False,
-                "keep_alive": "30m",
-                "options": {
-                    "num_ctx": 4096,
-                    "num_predict": 700
+                "model":model,
+                "stream":False,
+                "keep_alive":"30m",
+                "options":{
+                    "num_ctx":4096,
+                    "num_predict":700
                 },
-                "messages": [
-                    {"role": "system", "content": system}
-                ] + [x.model_dump() for x in a.messages[-7:]]
+                "messages":[
+                    {"role":"system","content":system}
+                ]+[x.model_dump() for x in a.messages[-7:]]
             }
         )
 
-        if r.status_code!=200: raise HTTPException(502,f"Ollama error: {r.text[:200]}")
+        if r.status_code!=200:
+            raise HTTPException(502,f"Ollama error: {r.text[:200]}")
+
         return {"answer":r.json()["message"]["content"]}
-    except httpx.TimeoutException: raise HTTPException(504,"Ollama took too long. Try a smaller model.")
-    except httpx.HTTPError: raise HTTPException(502,"Cannot reach Ollama. Open the Ollama app and try again.")
+
+    except httpx.TimeoutException:
+        raise HTTPException(504,"Ollama took too long. Try a smaller model.")
+    except httpx.HTTPError:
+        raise HTTPException(502,"Cannot reach Ollama proxy. Check the tunnel and Ollama.")
