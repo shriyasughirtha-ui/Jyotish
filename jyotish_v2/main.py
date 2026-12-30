@@ -67,7 +67,9 @@ def build(b:Birth):
         r=httpx.get("https://nominatim.openstreetmap.org/search",params={"q":b.place,"format":"json","limit":1},
                     headers={"User-Agent":"jyotish-app/0.1"},timeout=10)
         r.raise_for_status(); found=r.json()
-    except httpx.HTTPError: raise HTTPException(502,"Place lookup is unavailable. Try again.")
+except httpx.HTTPError as e:
+        print(f"GEOCODING ERROR: {type(e).__name__}: {e}", flush=True)
+        raise HTTPException(502,"Place lookup is unavailable. Try again.")
     if not found: raise HTTPException(422,"Place not found. Use city, state, country.")
     lat,lon=float(found[0]["lat"]),float(found[0]["lon"])
     try: c=engine.chart(b.date,b.time,lat,lon,tzf.timezone_at(lat=lat,lng=lon))
