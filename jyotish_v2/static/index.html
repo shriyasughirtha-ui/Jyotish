@@ -16,7 +16,7 @@ table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #39336b;pad
 <h2>Ask your astrologer</h2><div id="topics"></div><div id="log"></div>
 <textarea id="q" rows="3" placeholder="What is on your mind?"></textarea><button id="send">Ask</button>
 <details><summary>Compare with another person (ask their permission first)</summary>
-<input id="pdate" type="date"> <label>Time <input id="ptime" type="text" placeholder="e.g. 8:30 PM" style="width:9em"></label><input id="pplace" type="text" placeholder="Their birthplace"></details>
+<input id="pdate" type="date"> <label>Time <input id="ptime" type="text" placeholder="e.g. 8:30 PM" style="width:9em"></label><input id="pplace" type="text" placeholder="Their birthplace"><button id="compare" type="button">Compare charts</button></details>
 <script>
 const $=id=>document.getElementById(id);let history=[];
 const opt=(id,v)=>$(id).add(new Option(v,v));
@@ -32,7 +32,7 @@ function birth(p=""){
 try{const s=JSON.parse(localStorage.birth||"{}");$("date").value=s.date||"";$("place").value=s.place||"";if(s.time){const [h,m]=s.time.split(":");$("hh").value=String(+h%12||12);$("mm").value=m;$("ap").value=+h<12?"AM":"PM"}}catch(e){}
 async function post(url,body){
   $("status").textContent="Working… a local AI answer can take a few minutes.";
-  const off="The app's server is not running. Start it with start_jyotish.py and open http://localhost:8000. This preview cannot calculate charts.";
+  const off="The app's server is not running. Start it with start_jyotish_v2.py and open http://127.0.0.1:8010. This preview cannot calculate charts.";
   let r;try{r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})}catch(e){$("status").textContent=off;throw e}
   const d=await r.json().catch(()=>null);
   if(!d){$("status").textContent=r.ok||r.status==404||r.status==405?off:"The server hit an error. Check the terminal window.";throw 0}
@@ -64,6 +64,11 @@ async function ask(text){
   add("div","You: "+text,$("log")).className="msg";add("div",d.answer,$("log")).className="msg";$("q").value="";
 }
 $("send").onclick=()=>ask($("q").value);
+$("compare").onclick=()=>{
+  if(!$("date").value || !$("place").value){fail("Enter your birth date and birthplace first.");return;}
+  if(!$("pdate").value || !$("pplace").value){fail("Enter the other person's birth date and birthplace first.");return;}
+  ask("Please compare both birth charts using the two supplied chart JSONs. Explain traditional Vedic astrology compatibility, communication, emotional patterns, strengths, possible friction, and practical advice. Clearly distinguish chart indications from certainty. Do not claim to know either person's feelings or guarantee marriage or relationship outcomes.");
+};
 ["Love","Marriage","Career","Money","Education","Family","Today","Next year","Remedies"].forEach(t=>
   add("button",t,$("topics")).onclick=()=>ask(`Give me a detailed ${t} reading with your reasoning.`));
 window.onunhandledrejection=e=>{if($("status").textContent.startsWith("Working"))$("status").textContent="Error: "+e.reason.message};

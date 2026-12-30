@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Literal, Optional
 import httpx
+from functools import lru_cache
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -41,6 +42,25 @@ def limit(req:Request):
     while q and now-q[0]>60: q.popleft()
     if len(q)>=10: raise HTTPException(429,"Too many requests. Wait a minute.")
     q.append(now)
+@lru_cache(maxsize=512)
+def month_snapshot(birth_date, birth_time, lat, lon, tz, year, month):
+    c = engine.chart(
+        birth_date,
+        birth_time,
+        lat,
+        lon,
+        tz,
+        datetime(year, month, 1, tzinfo=timezone.utc)
+    )
+
+    return {
+        "date": c["as_of"],
+        "dasha": c.get("dasha", {}).get("current"),
+        "transits": {
+            n: c["transits"][n]["sign"]
+            for n in ("Jupiter", "Saturn", "Mars", "Venus", "Rahu")
+        }
+    }
 
 def build(b:Birth):
     try:
@@ -76,15 +96,40 @@ def ask(a:Ask,req:Request):
         if a.partner: data["partner"]=build(a.partner)
         u=data["user"]; months=[]
         if "dasha" in u: u["dasha"].pop("mahadashas")
-        today=datetime.now(timezone.utc)
-        for i in range(1,13):
-            y,mo=divmod(today.month-1+i,12)
-            c=engine.chart(a.birth.date,a.birth.time,u["lat"],u["lon"],u["assumptions"]["timezone"],datetime(today.year+y,mo+1,1,tzinfo=timezone.utc))
-            months.append({"date":c["as_of"],"dasha":c.get("dasha",{}).get("current"),
-                "transits":{n:c["transits"][n]["sign"] for n in ("Jupiter","Saturn","Mars","Venus","Rahu")}})
+        today = datetime.now(timezone.utc)
+
+        for i in range(1, 13):
+            y, mo = divmod(today.month - 1 + i, 12)
+
+            months.append(
+                month_snapshot(
+                    a.birth.date,
+                    a.birth.time,
+                    u["lat"],
+                    u["lon"],
+                    u["assumptions"]["timezone"],
+                    today.year + y,
+                    mo + 1
+                )
+            )
         system=f"{SYSTEM}\nAnswer the person's actual question first. Reply in {a.language}.\nCHART:{json.dumps(data,separators=(',',':'))}\nNEXT_12_MONTHS:{json.dumps(months,separators=(',',':'))}"
-        r=httpx.post(base+"/api/chat",timeout=600,json={"model":model,"stream":False,"options":{"num_ctx":8192},
-            "messages":[{"role":"system","content":system}]+[x.model_dump() for x in a.messages[-7:]]})
+        r = httpx.post(
+            base + "/api/chat",
+            timeout=600,
+            json={
+                "model": model,
+                "stream": False,
+                "keep_alive": "30m",
+                "options": {
+                    "num_ctx": 4096,
+                    "num_predict": 700
+                },
+                "messages": [
+                    {"role": "system", "content": system}
+                ] + [x.model_dump() for x in a.messages[-7:]]
+            }
+        )
+
         if r.status_code!=200: raise HTTPException(502,f"Ollama error: {r.text[:200]}")
         return {"answer":r.json()["message"]["content"]}
     except httpx.TimeoutException: raise HTTPException(504,"Ollama took too long. Try a smaller model.")
