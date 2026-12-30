@@ -62,26 +62,60 @@ def month_snapshot(birth_date, birth_time, lat, lon, tz, year, month):
         }
     }
 
+
 def build(b:Birth):
     try:
-        r=httpx.get("https://nominatim.openstreetmap.org/search",params={"q":b.place,"format":"json","limit":1},
-                    headers={"User-Agent":"jyotish-app/0.1"},timeout=10)
+        parts = [p.strip() for p in b.place.split(",") if p.strip()]
+        place_query = ", ".join(parts[:2])
+
+        if len(parts) > 1 and parts[1].lower() == "tamilnadu":
+            place_query = parts[0] + ", Tamil Nadu"
+
+        params = {
+            "name": place_query,
+            "count": 10,
+            "language": "en",
+            "format": "json"
+        }
+
+        if "india" in b.place.lower():
+            params["countryCode"] = "IN"
+
+        r = httpx.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params=params,
+            timeout=15
+        )
         r.raise_for_status()
-        found=r.json()
+        found = r.json().get("results", [])
+
     except httpx.HTTPError as e:
         print(f"GEOCODING ERROR: {type(e).__name__}: {e}", flush=True)
-        raise HTTPException(502,"Place lookup is unavailable. Try again.")
+        raise HTTPException(502, "Place lookup is unavailable. Try again.")
 
     if not found:
-        raise HTTPException(422,"Place not found. Use city, state, country.")
-    lat,lon=float(found[0]["lat"]),float(found[0]["lon"])
+        raise HTTPException(422, "Place not found. Use city, state, country.")
+
+    loc = found[0]
+    lat = float(loc["latitude"])
+    lon = float(loc["longitude"])
+
+    timezone = loc.get("timezone") or tzf.timezone_at(lat=lat, lng=lon)
+
+    if not timezone:
+        raise HTTPException(422, "Could not determine the birthplace timezone.")
+
     try:
-        c=engine.chart(b.date,b.time,lat,lon,tzf.timezone_at(lat=lat,lng=lon))
+        c = engine.chart(b.date, b.time, lat, lon, timezone)
     except ValueError as e:
-        raise HTTPException(422,str(e))
-    c["place"]=found[0]["display_name"]
-    c["lat"],c["lon"]=lat,lon
+        raise HTTPException(422, str(e))
+
+    c["place"] = ", ".join(
+        x for x in [loc.get("name"), loc.get("admin1"), loc.get("country")] if x
+    )
+    c["lat"], c["lon"] = lat, lon
     return c
+
     if not found: raise HTTPException(422,"Place not found. Use city, state, country.")
     lat,lon=float(found[0]["lat"]),float(found[0]["lon"])
     try: c=engine.chart(b.date,b.time,lat,lon,tzf.timezone_at(lat=lat,lng=lon))
