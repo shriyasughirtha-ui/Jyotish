@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+pyswisseph
+httpx
+anthropic
+python-dotenv
+tzdata

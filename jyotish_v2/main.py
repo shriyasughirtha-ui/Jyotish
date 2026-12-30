@@ -1,0 +1,91 @@
+import json, os, time as clock
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from typing import Literal, Optional
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from timezonefinder import TimezoneFinder
+import engine
+
+load_dotenv()
+app=FastAPI(title="Jyotish"); tzf=TimezoneFinder(); hits=defaultdict(deque)
+
+SYSTEM="""You are a warm, experienced Vedic astrologer. Use ONLY the chart JSON for placements and dates; never invent any.
+For each point give the chart factors, label it strong, moderate or weak traditional indication, note conflicting factors,
+and give practical steps. Predictions are possibilities, not facts; astrology is not scientifically validated.
+Never guarantee events, claim to know another person's feelings, or frighten. Remedies are optional and low-cost
+(prayer, mantra, meditation, charity); never push gemstones or paid rituals. No gambling or investment picks.
+For health, legal, money crises or distress, point to real professional help. Monthly transit claims beyond the
+supplied snapshot are not calculated, so say so. Ask a follow-up question when something essential is missing."""
+
+class Birth(BaseModel):
+    date:str=Field(pattern=r"^\d{4}-\d\d-\d\d$")
+    time:Optional[str]=Field(None,pattern=r"^\d\d:\d\d$")
+    place:str=Field(min_length=2,max_length=150)
+
+class Msg(BaseModel):
+    role:Literal["user","assistant"]
+    content:str=Field(max_length=8000)
+
+class Ask(BaseModel):
+    birth:Birth
+    messages:list[Msg]=Field(min_length=1,max_length=21)
+    language:Literal["English","Tamil","Tanglish"]="English"
+    partner:Optional[Birth]=None
+
+def limit(req:Request):
+    q=hits[req.client.host]; now=clock.time()
+    while q and now-q[0]>60: q.popleft()
+    if len(q)>=10: raise HTTPException(429,"Too many requests. Wait a minute.")
+    q.append(now)
+
+def build(b:Birth):
+    try:
+        r=httpx.get("https://nominatim.openstreetmap.org/search",params={"q":b.place,"format":"json","limit":1},
+                    headers={"User-Agent":"jyotish-app/0.1"},timeout=10)
+        r.raise_for_status(); found=r.json()
+    except httpx.HTTPError: raise HTTPException(502,"Place lookup is unavailable. Try again.")
+    if not found: raise HTTPException(422,"Place not found. Use city, state, country.")
+    lat,lon=float(found[0]["lat"]),float(found[0]["lon"])
+    try: c=engine.chart(b.date,b.time,lat,lon,tzf.timezone_at(lat=lat,lng=lon))
+    except ValueError as e: raise HTTPException(422,str(e))
+    c["place"]=found[0]["display_name"]; c["lat"],c["lon"]=lat,lon
+    return c
+
+@app.get("/")
+def home(): return FileResponse("static/index.html")
+
+@app.post("/api/chart")
+def chart(b:Birth,req:Request):
+    limit(req); return build(b)
+
+@app.post("/api/ask")
+def ask(a:Ask,req:Request):
+    limit(req)
+    base=os.getenv("OLLAMA_URL","http://localhost:11434")
+    model=os.getenv("OLLAMA_MODEL")
+    try:
+        if not model:
+            names=[x["name"] for x in httpx.get(base+"/api/tags",timeout=10).json()["models"] if "embed" not in x["name"]]
+            if not names: raise HTTPException(503,"Ollama has no chat model. Run: ollama pull llama3.2")
+            model=names[0]
+        data={"user":build(a.birth)}
+        if a.partner: data["partner"]=build(a.partner)
+        u=data["user"]; months=[]
+        if "dasha" in u: u["dasha"].pop("mahadashas")
+        today=datetime.now(timezone.utc)
+        for i in range(1,13):
+            y,mo=divmod(today.month-1+i,12)
+            c=engine.chart(a.birth.date,a.birth.time,u["lat"],u["lon"],u["assumptions"]["timezone"],datetime(today.year+y,mo+1,1,tzinfo=timezone.utc))
+            months.append({"date":c["as_of"],"dasha":c.get("dasha",{}).get("current"),
+                "transits":{n:c["transits"][n]["sign"] for n in ("Jupiter","Saturn","Mars","Venus","Rahu")}})
+        system=f"{SYSTEM}\nAnswer the person's actual question first. Reply in {a.language}.\nCHART:{json.dumps(data,separators=(',',':'))}\nNEXT_12_MONTHS:{json.dumps(months,separators=(',',':'))}"
+        r=httpx.post(base+"/api/chat",timeout=600,json={"model":model,"stream":False,"options":{"num_ctx":8192},
+            "messages":[{"role":"system","content":system}]+[x.model_dump() for x in a.messages[-7:]]})
+        if r.status_code!=200: raise HTTPException(502,f"Ollama error: {r.text[:200]}")
+        return {"answer":r.json()["message"]["content"]}
+    except httpx.TimeoutException: raise HTTPException(504,"Ollama took too long. Try a smaller model.")
+    except httpx.HTTPError: raise HTTPException(502,"Cannot reach Ollama. Open the Ollama app and try again.")

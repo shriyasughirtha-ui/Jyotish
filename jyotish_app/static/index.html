@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Jyotish</title>
+<style>
+:root{--bg:#140f2e;--panel:#1d1a45;--gold:#e0b861;--ink:#f1ecff}
+body{margin:0 auto;max-width:760px;padding:20px;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui}
+h1,h2{font-family:Georgia,serif;color:var(--gold);font-weight:400}
+input,select,textarea,button{font:inherit;padding:9px;margin:4px 0;border-radius:6px;border:1px solid #564d8c;background:var(--panel);color:var(--ink);box-sizing:border-box}
+input[type=text],textarea{width:100%}button{cursor:pointer;border-color:var(--gold)}
+table{width:100%;border-collapse:collapse}td{border-bottom:1px solid #39336b;padding:4px}
+.msg{white-space:pre-wrap;background:var(--panel);padding:12px;border-radius:8px;margin:8px 0}
+</style>
+<h1>Your Jyotish reading</h1>
+<label>Date of birth <input id="date" type="date"></label> <label>Time <input id="time" type="time"></label> <small>Leave blank if unknown.</small>
+<input id="place" type="text" placeholder="Birthplace: city, state, country">
+<button id="go">Show my chart</button> <select id="lang"><option>English</option><option>Tamil</option></select>
+<p id="status" role="status"></p><div id="chart"></div>
+<h2>Ask your astrologer</h2><div id="topics"></div><div id="log"></div>
+<textarea id="q" rows="3" placeholder="What is on your mind?"></textarea><button id="send">Ask</button>
+<details><summary>Compare with another person (ask their permission first)</summary>
+<input id="pdate" type="date"> <input id="ptime" type="time"><input id="pplace" type="text" placeholder="Their birthplace"></details>
+<script>
+const $=id=>document.getElementById(id);let history=[];
+const birth=(p="")=>({date:$(p+"date").value,time:$(p+"time").value||null,place:$(p+"place").value});
+try{const s=JSON.parse(localStorage.birth||"{}");for(const k in s)if(s[k])$(k).value=s[k]}catch(e){}
+async function post(url,body){
+  $("status").textContent="Working…";
+  const off="The app's server is not running. Start it with start_jyotish.py and open http://localhost:8000. This preview cannot calculate charts.";
+  let r;try{r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})}catch(e){$("status").textContent=off;throw e}
+  const d=await r.json().catch(()=>null);
+  if(!d){$("status").textContent=r.ok||r.status==404||r.status==405?off:"The server hit an error. Check the terminal window.";throw 0}
+  $("status").textContent=r.ok?"":typeof d.detail=="string"?d.detail:"Check the date, time and place.";
+  if(!r.ok)throw 0;return d;
+}
+function add(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+function table(title,rows){add("h2",title,$("chart"));const t=add("table","",$("chart"));rows.forEach(r=>{const tr=add("tr","",t);r.forEach(c=>add("td",c,tr))})}
+$("go").onclick=async()=>{
+  const c=await post("/api/chart",birth());history=[];$("log").replaceChildren();$("chart").replaceChildren();
+  try{localStorage.birth=JSON.stringify(birth())}catch(e){}
+  add("p",c.place+" · "+c.assumptions.timezone+" · Lahiri, whole sign",$("chart"));
+  c.notes.forEach(n=>add("p",n,$("chart")));
+  if(c.lagna)add("p",`Lagna ${c.lagna.sign} ${c.lagna.degree}°, Moon sign ${c.moon_sign}`,$("chart"));
+  table("Planets",Object.entries(c.planets).map(([n,p])=>[n+(p.retrograde?" (R)":""),p.sign+" "+p.degree+"°",p.house?"House "+p.house:"",p.nakshatra+" "+p.pada,"D9 "+p.d9]));
+  if(c.dasha){const d=c.dasha.current;add("p",`Current dasha: ${d.maha} / ${d.antar} / ${d.pratyantar}`,$("chart"));
+    table("Next five years",c.dasha.next_5_years.map(x=>[x.maha+" / "+x.antar,x.from,x.to]))}
+};
+async function ask(text){
+  if(!text.trim())return;
+  const messages=[...history.slice(-20),{role:"user",content:text}];
+  if(messages[0].role!="user")messages.shift();
+  const body={birth:birth(),messages,language:$("lang").value};
+  if($("pdate").value&&$("pplace").value)body.partner=birth("p");
+  const d=await post("/api/ask",body);
+  history.push({role:"user",content:text},{role:"assistant",content:d.answer.slice(0,8000)});
+  add("div","You: "+text,$("log")).className="msg";add("div",d.answer,$("log")).className="msg";$("q").value="";
+}
+$("send").onclick=()=>ask($("q").value);
+["Love","Marriage","Career","Money","Education","Family","Today","Next year","Remedies"].forEach(t=>
+  add("button",t,$("topics")).onclick=()=>ask(`Give me a detailed ${t} reading with your reasoning.`));
+</script>
